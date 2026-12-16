@@ -52,6 +52,7 @@ export default function App() {
     end_time: "19:00"
   });
 
+  // Tải danh sách vợt
   useEffect(() => {
     let mounted = true;
 
@@ -70,7 +71,9 @@ export default function App() {
       if (!mounted) return;
 
       if (error) {
-        setMessage("Không tải được danh sách vợt: " + error.message);
+        setMessage(
+          "Không tải được danh sách vợt: " + error.message
+        );
       } else {
         setRackets(data || []);
       }
@@ -89,6 +92,7 @@ export default function App() {
     (racket) => racket.sport === sport
   );
 
+  // Tự chọn cây vợt đầu tiên khi chuyển danh mục
   useEffect(() => {
     setSelectedRackets((previous) => {
       const valid = previous.filter((id) =>
@@ -108,6 +112,7 @@ export default function App() {
     }));
   };
 
+  // Chọn hoặc bỏ chọn vợt
   function toggleRacket(id) {
     setSelectedRackets((previous) => {
       if (previous.includes(id)) {
@@ -130,18 +135,42 @@ export default function App() {
 
   const racketCount = selectedRackets.length;
 
+  // Tính số giờ thuê ngoài giờ, làm tròn lên
+  const outsideHours = (() => {
+    if (!form.start_time || !form.end_time) return 0;
+
+    const [startH, startM] = form.start_time
+      .split(":")
+      .map(Number);
+
+    const [endH, endM] = form.end_time
+      .split(":")
+      .map(Number);
+
+    const startMinutes = startH * 60 + startM;
+    const endMinutes = endH * 60 + endM;
+
+    if (endMinutes <= startMinutes) return 0;
+
+    return Math.ceil(
+      (endMinutes - startMinutes) / 60
+    );
+  })();
+
+  // Giá một cây vợt
   const feePerRacket =
     form.rental_type === "outside"
-      ? 0
+      ? outsideHours * 15000
       : form.rental_plan === "single"
         ? 15000
         : termPrices[Number(form.session_count)] || 0;
 
+  // Tổng tiền tất cả vợt
   const totalFee = feePerRacket * racketCount;
 
-  const estimatedPaymentAmount =
-    form.rental_type === "outside" ? 0 : totalFee;
+  const estimatedPaymentAmount = totalFee;
 
+  // Gửi đơn đặt vợt
   async function submit(e) {
     e.preventDefault();
 
@@ -161,21 +190,9 @@ export default function App() {
     const max = sport === "pickleball" ? 4 : 3;
 
     if (selectedRackets.length > max) {
-      setMessage(`Bạn chỉ được chọn tối đa ${max} cây vợt.`);
-      return;
-    }
-
-    if (
-      form.rental_type === "class" &&
-      form.rental_plan === "term" &&
-      ![4, 5, 6].includes(Number(form.session_count))
-    ) {
-      setMessage("Vui lòng chọn gói thuê 4, 5 hoặc 6 buổi.");
-      return;
-    }
-
-    if (!agreed) {
-      setMessage("Bạn cần đồng ý với chính sách thuê vợt.");
+      setMessage(
+        `Bạn chỉ được chọn tối đa ${max} cây vợt.`
+      );
       return;
     }
 
@@ -199,24 +216,42 @@ export default function App() {
       return;
     }
 
-    if (
-      form.rental_type === "outside" &&
-      (
-        form.start_time < "17:00" ||
-        form.end_time <= form.start_time
-      )
-    ) {
+    if (!agreed) {
       setMessage(
-        "Thuê ngoài giờ phải bắt đầu từ 17:00 và giờ kết thúc phải sau giờ bắt đầu."
+        "Bạn cần đọc và đồng ý với chính sách thuê vợt."
       );
       return;
+    }
+
+    if (
+      form.rental_type === "class" &&
+      form.rental_plan === "term" &&
+      ![4, 5, 6].includes(Number(form.session_count))
+    ) {
+      setMessage(
+        "Vui lòng chọn gói thuê 4, 5 hoặc 6 buổi."
+      );
+      return;
+    }
+
+    if (form.rental_type === "outside") {
+      if (
+        form.start_time < "17:00" ||
+        form.end_time <= form.start_time ||
+        outsideHours <= 0
+      ) {
+        setMessage(
+          "Thuê ngoài giờ phải bắt đầu từ 17:00 và giờ kết thúc phải sau giờ bắt đầu."
+        );
+        return;
+      }
     }
 
     setBusy(true);
 
     try {
       const { data, error } = await supabase.rpc(
-        "create_public_booking_multi",
+        "create_public_booking_multi_v2",
         {
           p_racket_ids: selectedRackets,
           p_customer_name: form.customer_name.trim(),
@@ -249,7 +284,9 @@ export default function App() {
       );
 
       if (error) {
-        const errorText = (error.message || "").toLowerCase();
+        const errorText = (
+          error.message || ""
+        ).toLowerCase();
 
         if (
           errorText.includes("overlap") ||
@@ -270,10 +307,7 @@ export default function App() {
         );
       }
 
-      setConfirmedPaymentAmount(
-        form.rental_type === "outside" ? 0 : totalFee
-      );
-
+      setConfirmedPaymentAmount(totalFee);
       setSuccess(String(data));
 
       setForm((previous) => ({
@@ -317,6 +351,7 @@ export default function App() {
 
         <nav>
           <a href="#booking">Đặt thuê</a>
+
           <a
             href="https://zalo.me/0379776878"
             target="_blank"
@@ -328,7 +363,9 @@ export default function App() {
       </header>
 
       <section className="hero">
-        <p className="eyebrow">PICKLEBALL · CẦU LÔNG</p>
+        <p className="eyebrow">
+          PICKLEBALL · CẦU LÔNG
+        </p>
 
         <h1>
           CHỌN VỢT.
@@ -346,6 +383,7 @@ export default function App() {
       <main id="booking" className="content">
         <div className="section-title">
           <p className="eyebrow">DANH MỤC VỢT</p>
+
           <h2>Chọn cây vợt của bạn</h2>
 
           <p className="hint">
@@ -356,7 +394,9 @@ export default function App() {
         <div className="tabs">
           <button
             type="button"
-            className={sport === "pickleball" ? "active" : ""}
+            className={
+              sport === "pickleball" ? "active" : ""
+            }
             onClick={() => {
               setSport("pickleball");
               setMessage("");
@@ -367,7 +407,9 @@ export default function App() {
 
           <button
             type="button"
-            className={sport === "badminton" ? "active" : ""}
+            className={
+              sport === "badminton" ? "active" : ""
+            }
             onClick={() => {
               setSport("badminton");
               setMessage("");
@@ -385,9 +427,8 @@ export default function App() {
           <>
             <div className="racket-grid">
               {choices.map((racket) => {
-                const isSelected = selectedRackets.includes(
-                  racket.id
-                );
+                const isSelected =
+                  selectedRackets.includes(racket.id);
 
                 return (
                   <button
@@ -397,7 +438,9 @@ export default function App() {
                       "racket-card " +
                       (isSelected ? "selected" : "")
                     }
-                    onClick={() => toggleRacket(racket.id)}
+                    onClick={() =>
+                      toggleRacket(racket.id)
+                    }
                   >
                     <div className="racket-photo">
                       {racket.image_url ? (
@@ -406,7 +449,9 @@ export default function App() {
                           alt={racket.name}
                         />
                       ) : (
-                        <span>VỢT {racket.code}</span>
+                        <span>
+                          VỢT {racket.code}
+                        </span>
                       )}
                     </div>
 
@@ -414,7 +459,9 @@ export default function App() {
                     <small>{racket.code}</small>
 
                     <span>
-                      {isSelected ? "✓ Đã chọn" : "Chọn vợt"}
+                      {isSelected
+                        ? "✓ Đã chọn"
+                        : "Chọn vợt"}
                     </span>
                   </button>
                 );
@@ -429,8 +476,14 @@ export default function App() {
           </>
         )}
 
-        <form className="booking-form" onSubmit={submit}>
-          <p className="eyebrow">THÔNG TIN ĐẶT THUÊ</p>
+        <form
+          className="booking-form"
+          onSubmit={submit}
+        >
+          <p className="eyebrow">
+            THÔNG TIN ĐẶT THUÊ
+          </p>
+
           <h2>Thông tin người thuê</h2>
 
           <label>
@@ -479,9 +532,12 @@ export default function App() {
                 set("rental_type", e.target.value)
               }
             >
-              <option value="class">Thuê theo ca học</option>
+              <option value="class">
+                Thuê theo ca học
+              </option>
+
               <option value="outside">
-                Thuê ngoài giờ (từ 17:00)
+                Thuê ngoài giờ
               </option>
             </select>
           </label>
@@ -493,7 +549,9 @@ export default function App() {
               min={today}
               required
               value={form.date}
-              onChange={(e) => set("date", e.target.value)}
+              onChange={(e) =>
+                set("date", e.target.value)
+              }
             />
           </label>
 
@@ -524,8 +582,13 @@ export default function App() {
                     set("session_count", "");
                   }}
                 >
-                  <option value="single">Một ca</option>
-                  <option value="term">Thuê theo 1 kỳ</option>
+                  <option value="single">
+                    Một ca
+                  </option>
+
+                  <option value="term">
+                    Thuê theo 1 kỳ
+                  </option>
                 </select>
               </label>
 
@@ -539,13 +602,18 @@ export default function App() {
                       set("session_count", e.target.value)
                     }
                   >
-                    <option value="">-- Chọn gói --</option>
+                    <option value="">
+                      -- Chọn gói --
+                    </option>
+
                     <option value="4">
                       Theo 1 kỳ (còn 4 buổi)
                     </option>
+
                     <option value="5">
                       Theo 1 kỳ (còn 5 buổi)
                     </option>
+
                     <option value="6">
                       Theo 1 kỳ (6 buổi)
                     </option>
@@ -583,7 +651,12 @@ export default function App() {
               </div>
 
               <p className="hint">
-                Giá thuê ngoài giờ sẽ được quản trị viên xác nhận.
+                Giá thuê ngoài giờ: <b>15.000đ/giờ/vợt</b>.
+                Thời gian lẻ được làm tròn lên giờ tiếp theo.
+              </p>
+
+              <p className="hint">
+                Số giờ tính tiền: <b>{outsideHours}</b> giờ.
               </p>
             </>
           )}
@@ -597,8 +670,9 @@ export default function App() {
             <div>
               <span>Tiền thuê mỗi vợt</span>
               <b>
-                {form.rental_type === "outside"
-                  ? "Chờ xác nhận"
+                {form.rental_type === "outside" &&
+                outsideHours === 0
+                  ? "Chọn giờ hợp lệ"
                   : form.rental_plan === "term" &&
                     !form.session_count
                     ? "Chọn gói để xem giá"
@@ -609,8 +683,9 @@ export default function App() {
             <div>
               <span>Tổng tiền thuê</span>
               <b>
-                {form.rental_type === "outside"
-                  ? "Chờ xác nhận"
+                {form.rental_type === "outside" &&
+                outsideHours === 0
+                  ? "Chọn giờ hợp lệ"
                   : form.rental_plan === "term" &&
                     !form.session_count
                     ? "Chọn gói để xem giá"
@@ -632,38 +707,43 @@ export default function App() {
             <h3>Chính sách thuê và hoàn tiền</h3>
 
             <p>
-              <b>1.</b> Nếu người thuê tự ý nghỉ buổi học vì lý do cá
-              nhân, không phải do nhà trường hoặc giảng viên hủy
-              buổi học, tiền thuê của buổi đó sẽ không được hoàn lại.
+              <b>1.</b> Nếu người thuê tự ý nghỉ buổi học vì lý
+              do cá nhân, không phải do nhà trường hoặc giảng
+              viên hủy buổi học, tiền thuê của buổi đó sẽ
+              không được hoàn lại.
             </p>
 
             <p>
-              <b>2.</b> Các trường hợp được xem xét hoàn tiền gồm:
-              nhà trường hoặc giảng viên hủy buổi học; chủ vợt có lỗi
-              khiến người thuê không nhận được vợt; người thuê muốn
-              dừng thuê giữa kỳ và thông báo trước ngày diễn ra buổi
-              học.
+              <b>2.</b> Các trường hợp được xem xét hoàn tiền
+              gồm: nhà trường hoặc giảng viên hủy buổi học;
+              chủ vợt có lỗi khiến người thuê không nhận được
+              vợt; người thuê muốn dừng thuê giữa kỳ và thông
+              báo trước ngày diễn ra buổi học.
             </p>
 
             <p>
-              <b>3.</b> Các trường hợp khác sẽ được hai bên trao đổi
-              và thương lượng.
+              <b>3.</b> Các trường hợp khác sẽ được hai bên
+              trao đổi và thương lượng.
             </p>
 
             <p>
-              <b>4.</b> Khi cần yêu cầu hoàn tiền, vui lòng nhắn Zalo
-              0379776878 theo nội dung:{" "}
-              <b>Họ tên + ảnh minh chứng</b>.
+              <b>4.</b> Khi cần yêu cầu hoàn tiền, vui lòng
+              nhắn Zalo 0379776878 theo nội dung:
+              <b> Họ tên + ảnh minh chứng</b>.
             </p>
 
             <label className="policy-agree">
               <input
                 type="checkbox"
                 checked={agreed}
-                onChange={(e) => setAgreed(e.target.checked)}
+                onChange={(e) =>
+                  setAgreed(e.target.checked)
+                }
                 required
               />
-              Tôi đã đọc và đồng ý với chính sách thuê vợt và hoàn tiền.
+
+              Tôi đã đọc và đồng ý với chính sách thuê vợt
+              và hoàn tiền.
             </label>
           </div>
 
@@ -699,22 +779,24 @@ export default function App() {
                     }}
                   />
 
-                  <p>Ví MoMo nhận tiền: 0379776878</p>
+                  <p>
+                    Ví MoMo nhận tiền: 0379776878
+                  </p>
 
                   <p>
                     Nội dung chuyển tiền: THUEVOT {success}
                   </p>
 
                   <p className="hint">
-                    Vui lòng chuyển đúng số tiền và giữ lại xác nhận.
-                    Đơn chỉ được ghi nhận thanh toán sau khi kiểm tra
-                    giao dịch.
+                    Vui lòng chuyển đúng số tiền và giữ lại
+                    xác nhận. Đơn chỉ được ghi nhận thanh toán
+                    sau khi kiểm tra giao dịch.
                   </p>
                 </>
               ) : (
                 <p>
-                  Đơn thuê ngoài giờ đã được ghi nhận.
-                  Quản trị viên sẽ xác nhận giá thuê.
+                  Số tiền thuê không hợp lệ. Vui lòng liên hệ
+                  quản trị viên để được hỗ trợ.
                 </p>
               )}
 
@@ -722,10 +804,10 @@ export default function App() {
                 <h3>Hướng dẫn nhận vợt</h3>
 
                 <p>
-                  Nhận vợt ở bàn bác bảo vệ cổng 17. Nếu có thay đổi
-                  thời gian học, hay hôm nào không học thì chọn ngày
-                  học bù hoặc không trong web trước 1h sáng trước
-                  ngày học diễn ra.
+                  Nhận vợt ở bàn bác bảo vệ cổng 17. Nếu có
+                  thay đổi thời gian học, hay hôm nào không học
+                  thì chọn ngày học bù hoặc không trong web
+                  trước 1h sáng trước ngày học diễn ra.
                 </p>
 
                 <p>
