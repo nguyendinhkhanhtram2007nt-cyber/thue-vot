@@ -1,272 +1,619 @@
 
 import React, { useEffect, useState } from "react";
-import { supabase, configReady } from "./supabase";
+import { supabase } from "./supabase";
 
-const slots = ["07:00-09:00", "09:00-11:00", "13:00-15:00", "15:00-17:00"];
-const money = n => new Intl.NumberFormat("vi-VN").format(n) + "đ";
-const today = new Date().toLocaleDateString("en-CA");
+const QR_URL =
+  "https://ojuxbbtmvvkpeayltpkb.supabase.co/storage/v1/object/public/racket-images/momo-qr.png";
+
+const packages = {
+  4: 45000,
+  5: 55000,
+  6: 60000,
+};
+
+const slots = [
+  "07:00-09:00",
+  "09:00-11:00",
+  "13:00-15:00",
+  "15:00-17:00",
+];
+
+const money = (n) => Number(n || 0).toLocaleString("vi-VN") + "đ";
+
+function today() {
+  const d = new Date();
+  const offset = d.getTimezoneOffset();
+  return new Date(d.getTime() - offset * 60000)
+    .toISOString()
+    .slice(0, 10);
+}
 
 export default function App() {
   const [rackets, setRackets] = useState([]);
-  const [sport, setSport] = useState("pickleball");
-  const [racket, setRacket] = useState("");
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [success, setSuccess] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [bookingId, setBookingId] = useState("");
+  const [paymentAmount, setPaymentAmount] = useState(0);
+
   const [form, setForm] = useState({
     customer_name: "",
     phone: "",
     student_id: "",
+    sport: "pickleball",
+    racket_id: "",
     rental_type: "class",
     rental_plan: "single",
-    payment_plan: "per_class",
-    date: today,
-    class_slot: slots[0],
+    session_count: "",
+    payment_plan: "upfront",
+    date: today(),
+    class_slot: "07:00-09:00",
     start_time: "17:00",
-    end_time: "19:00"
+    end_time: "19:00",
   });
 
   useEffect(() => {
-    if (!configReady) return;
-    supabase.from("rackets")
-      .select("id,code,name,sport,image_url")
-      .eq("is_active", true)
-      .order("code")
-      .then(({ data, error }) => {
-        if (error) setMessage(error.message);
-        else {
-          setRackets(data || []);
-          setRacket(data?.find(x => x.sport === sport)?.id || "");
-        }
-        setLoading(false);
-      });
+    loadRackets();
   }, []);
 
-  const choices = rackets.filter(r => r.sport === sport);
-  const set = (key, value) => setForm(old => ({ ...old, [key]: value }));
+  async function loadRackets() {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from("rackets")
+      .select("*")
+      .eq("is_active", true)
+      .order("code");
 
-  useEffect(() => {
-    setRacket(choices[0]?.id || "");
-  }, [sport, rackets.length]);
+    if (error) {
+      setError("Không tải được danh sách vợt: " + error.message);
+    } else {
+      setRackets(data || []);
+    }
+    setLoading(false);
+  }
 
-  const fee = form.rental_type === "class"
-    ? (form.rental_plan === "term" ? 60000 : 15000)
-    : 0;
+  function update(key, value) {
+    setForm((old) => ({ ...old, [key]: value }));
+  }
 
-  const deposit = form.rental_type === "class"
-    ? (form.rental_plan === "term" ? 30000 : 15000)
-    : 0;
+  const selectedRacket = rackets.find(
+    (r) => r.id === form.racket_id
+  );
 
-  async function submit(e) {
+  const termFee =
+    form.session_count !== ""
+      ? packages[Number(form.session_count)]
+      : 0;
+
+  const firstClassFee =
+    form.session_count === "4"
+      ? 11250
+      : form.session_count === "5"
+      ? 11000
+      : 10000;
+
+  function calculatePayment() {
+    if (form.rental_type === "outside") return 0;
+
+    if (form.rental_plan === "single") {
+      return 15000 + 15000;
+    }
+
+    if (form.payment_plan === "upfront") {
+      return termFee + 30000;
+    }
+
+    if (form.payment_plan === "half") {
+      return Math.ceil(termFee / 2) + 30000;
+    }
+
+    return firstClassFee + 30000;
+  }
+
+  async function submitBooking(e) {
     e.preventDefault();
-    setMessage("");
-    setSuccess("");
+    setError("");
 
-    if (!racket) {
-      setMessage("Vui lòng chọn một cây vợt.");
+    if (!form.racket_id) {
+      setError("Vui lòng chọn một cây vợt.");
       return;
     }
 
-    if (form.rental_type === "outside" &&
-        (form.start_time < "17:00" || form.end_time <= form.start_time)) {
-      setMessage("Thuê ngoài giờ phải bắt đầu từ 17:00 và giờ kết thúc phải sau giờ bắt đầu.");
+    if (
+      form.rental_type === "class" &&
+      form.rental_plan === "term" &&
+      !form.session_count
+    ) {
+      setError("Vui lòng chọn gói thuê theo kỳ.");
       return;
     }
 
-    setBusy(true);
+    if (
+      form.rental_type === "outside" &&
+      form.end_time <= form.start_time
+    ) {
+      setError("Giờ kết thúc phải sau giờ bắt đầu.");
+      return;
+    }
 
-    const { data, error } = await supabase.rpc("create_public_booking", {
-      p_racket_id: racket,
+    setSending(true);
+
+    const args = {
+      p_racket_id: form.racket_id,
       p_customer_name: form.customer_name.trim(),
       p_phone: form.phone.trim(),
       p_student_id: form.student_id.trim(),
       p_rental_type: form.rental_type,
-      p_rental_plan: form.rental_type === "class" ? form.rental_plan : "single",
-      p_payment_plan: form.rental_type === "class" ? form.payment_plan : "per_class",
+      p_rental_plan:
+        form.rental_type === "outside"
+          ? "single"
+          : form.rental_plan,
+      p_payment_plan:
+        form.rental_plan === "single" ||
+        form.rental_type === "outside"
+          ? "per_class"
+          : form.payment_plan,
       p_date: form.date,
-      p_class_slot: form.rental_type === "class" ? form.class_slot : null,
-      p_start_time: form.rental_type === "outside" ? form.start_time : null,
-      p_end_time: form.rental_type === "outside" ? form.end_time : null
-    });
+      p_class_slot:
+        form.rental_type === "class"
+          ? form.class_slot
+          : null,
+      p_start_time:
+        form.rental_type === "outside"
+          ? form.start_time
+          : null,
+      p_end_time:
+        form.rental_type === "outside"
+          ? form.end_time
+          : null,
+      p_session_count:
+        form.rental_plan === "term"
+          ? Number(form.session_count)
+          : 6,
+    };
 
-    setBusy(false);
+    const { data, error } = await supabase.rpc(
+      "create_public_booking",
+      args
+    );
+
+    setSending(false);
 
     if (error) {
-      setMessage(error.message.includes("overlap") ||
-        error.message.includes("exclusion")
-        ? "Vợt đã có người đặt trùng giờ. Bạn hãy chọn vợt hoặc giờ khác."
-        : error.message);
-    } else {
-      setSuccess(String(data));
-      setForm(old => ({
-        ...old,
-        customer_name: "",
-        phone: "",
-        student_id: ""
-      }));
+      setError(
+        error.message.includes("no_overlapping")
+          ? "Cây vợt đã có người đặt trong khung giờ này. Bạn hãy chọn lịch khác."
+          : "Không thể đặt vợt: " + error.message
+      );
+      return;
     }
+
+    setBookingId(data);
+    setPaymentAmount(calculatePayment());
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  if (!configReady) {
-    return <div className="notice">
-      <h1>THUÊ VỢT</h1>
-      <p>Website đang chờ cấu hình kết nối Supabase.</p>
-    </div>;
+  const inputStyle = {
+    width: "100%",
+    padding: "12px",
+    border: "1px solid #ddd",
+    borderRadius: "9px",
+    marginTop: "6px",
+    boxSizing: "border-box",
+    fontSize: "15px",
+    background: "white",
+  };
+
+  const fieldStyle = { marginBottom: "17px" };
+
+  if (loading) {
+    return <main style={{ padding: 30 }}>Đang tải danh sách vợt...</main>;
+  }
+
+  if (bookingId) {
+    return (
+      <main style={{
+        maxWidth: 560,
+        margin: "30px auto",
+        padding: 20,
+        fontFamily: "Arial",
+        color: "#222",
+      }}>
+        <div style={{
+          textAlign: "center",
+          padding: 22,
+          borderRadius: 15,
+          background: "#eaf8ef",
+        }}>
+          <h1 style={{ color: "#168345" }}>Đặt vợt thành công!</h1>
+          <p>Đơn đặt vợt của bạn đã được ghi nhận.</p>
+          <p style={{ fontSize: 13, overflowWrap: "anywhere" }}>
+            Mã đặt: {bookingId}
+          </p>
+        </div>
+
+        {paymentAmount > 0 && (
+          <section style={{
+            marginTop: 20,
+            padding: 20,
+            border: "1px solid #eee",
+            borderRadius: 14,
+            textAlign: "center",
+          }}>
+            <h2>Thanh toán qua MoMo</h2>
+            <p>Số tiền cần thanh toán:</p>
+            <h1 style={{ color: "#ae2070" }}>
+              {money(paymentAmount)}
+            </h1>
+            <img
+              src={QR_URL}
+              alt="Mã QR nhận tiền MoMo"
+              style={{
+                width: "100%",
+                maxWidth: 280,
+                objectFit: "contain",
+              }}
+            />
+            <p>Ví MoMo nhận tiền: 0379776878</p>
+            <p>
+              Nội dung chuyển tiền: THUEVOT {bookingId}
+            </p>
+            <p style={{ color: "#a35b00", fontSize: 13 }}>
+              Vui lòng giữ lại xác nhận chuyển tiền. Thanh toán
+              sẽ được đối chiếu trước khi xác nhận đã nhận tiền.
+            </p>
+          </section>
+        )}
+
+        <section style={{
+          marginTop: 20,
+          padding: 20,
+          background: "#fff8e9",
+          borderRadius: 14,
+          lineHeight: 1.7,
+        }}>
+          <h3>Hướng dẫn nhận vợt</h3>
+          <p>
+            Nhận vợt ở bàn bác bảo vệ cổng 17. Nếu có thay đổi
+            thời gian học, hay hôm nào không học thì chọn ngày
+            học bù hoặc không trong web trước 1h sáng trước ngày
+            học diễn ra.
+          </p>
+          <p>
+            Nếu cần hỗ trợ, liên hệ Zalo:
+            <a href="https://zalo.me/0379776878">
+              {" "}0379776878
+            </a>
+          </p>
+        </section>
+
+        <button
+          onClick={() => window.location.reload()}
+          style={{
+            width: "100%",
+            padding: 14,
+            marginTop: 20,
+            background: "#222",
+            color: "white",
+            border: 0,
+            borderRadius: 10,
+            fontSize: 16,
+          }}
+        >
+          Quay lại trang thuê vợt
+        </button>
+      </main>
+    );
   }
 
   return (
-    <div className="app">
-      <header className="header">
-        <a className="logo" href="#">THUÊ VỢT</a>
-        <nav>
-          <a href="#booking">Đặt thuê</a>
-          <a href="https://zalo.me/0379776878" target="_blank">Liên hệ Zalo</a>
-        </nav>
+    <main style={{
+      maxWidth: 650,
+      margin: "25px auto",
+      padding: 18,
+      fontFamily: "Arial, sans-serif",
+      color: "#222",
+    }}>
+      <header style={{ textAlign: "center", marginBottom: 25 }}>
+        <h1 style={{ fontSize: 32 }}>THUÊ VỢT</h1>
+        <p>Đặt vợt Pickleball và Cầu lông</p>
       </header>
 
-      <section className="hero">
-        <p className="eyebrow">PICKLEBALL · CẦU LÔNG</p>
-        <h1>CHỌN VỢT.<br /><span>LÊN SÂN THÔI.</span></h1>
-        <p>Đặt thuê vợt nhanh chóng, tiện lợi.</p>
-        <a className="main-button" href="#booking">ĐẶT VỢT NGAY ↓</a>
-      </section>
+      <form onSubmit={submitBooking}>
+        <h2>1. Thông tin người thuê</h2>
 
-      <main id="booking" className="content">
-        <div className="section-title">
-          <p className="eyebrow">DANH MỤC VỢT</p>
-          <h2>Chọn cây vợt của bạn</h2>
+        <div style={fieldStyle}>
+          <label>Họ và tên</label>
+          <input
+            style={inputStyle}
+            required
+            value={form.customer_name}
+            onChange={(e) => update("customer_name", e.target.value)}
+            placeholder="Nhập họ tên"
+          />
         </div>
 
-        <div className="tabs">
-          <button className={sport === "pickleball" ? "active" : ""}
-            onClick={() => setSport("pickleball")}>Pickleball</button>
-          <button className={sport === "badminton" ? "active" : ""}
-            onClick={() => setSport("badminton")}>Cầu lông</button>
+        <div style={fieldStyle}>
+          <label>Số điện thoại</label>
+          <input
+            style={inputStyle}
+            required
+            type="tel"
+            value={form.phone}
+            onChange={(e) => update("phone", e.target.value)}
+            placeholder="Nhập số điện thoại"
+          />
         </div>
 
-        {loading ? <p>Đang tải danh sách vợt...</p> :
-          <div className="racket-grid">
-            {choices.map(r => (
-              <button key={r.id}
-                className={"racket-card " + (racket === r.id ? "selected" : "")}
-                onClick={() => setRacket(r.id)}>
-                <div className="racket-photo">
-                  {r.image_url
-                    ? <img src={r.image_url} alt={r.name} />
-                    : <span>ẢNH VỢT {r.code}</span>}
-                </div>
-                <b>{r.name}</b>
-                <small>{r.code}</small>
-                <span>{racket === r.id ? "✓ Đã chọn" : "Chọn vợt"}</span>
-              </button>
-            ))}
+        <div style={fieldStyle}>
+          <label>MSSV</label>
+          <input
+            style={inputStyle}
+            required
+            value={form.student_id}
+            onChange={(e) => update("student_id", e.target.value)}
+            placeholder="Nhập mã số sinh viên"
+          />
+        </div>
+
+        <hr />
+
+        <h2>2. Chọn môn và vợt</h2>
+
+        <div style={fieldStyle}>
+          <label>Môn thể thao</label>
+          <select
+            style={inputStyle}
+            value={form.sport}
+            onChange={(e) => {
+              update("sport", e.target.value);
+              update("racket_id", "");
+            }}
+          >
+            <option value="pickleball">Pickleball</option>
+            <option value="badminton">Cầu lông</option>
+          </select>
+        </div>
+
+        <div style={fieldStyle}>
+          <label>Chọn cây vợt</label>
+          <div style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+            gap: 12,
+            marginTop: 10,
+          }}>
+            {rackets
+              .filter((r) => r.sport === form.sport)
+              .map((r) => (
+                <button
+                  type="button"
+                  key={r.id}
+                  onClick={() => update("racket_id", r.id)}
+                  style={{
+                    padding: 10,
+                    borderRadius: 12,
+                    border: form.racket_id === r.id
+                      ? "2px solid #168345"
+                      : "1px solid #ddd",
+                    background: form.racket_id === r.id
+                      ? "#effaf2"
+                      : "white",
+                    textAlign: "center",
+                  }}
+                >
+                  {r.image_url ? (
+                    <img
+                      src={r.image_url}
+                      alt={r.name}
+                      style={{
+                        width: "100%",
+                        height: 120,
+                        objectFit: "contain",
+                      }}
+                    />
+                  ) : (
+                    <div style={{
+                      height: 120,
+                      display: "grid",
+                      placeItems: "center",
+                      color: "#999",
+                    }}>
+                      Chưa có ảnh
+                    </div>
+                  )}
+                  <strong>{r.name || r.code}</strong>
+                  <div style={{ fontSize: 12, marginTop: 5 }}>
+                    {r.code}
+                  </div>
+                  {form.racket_id === r.id && (
+                    <p style={{ color: "#168345" }}>Đã chọn</p>
+                  )}
+                </button>
+              ))}
           </div>
-        }
+        </div>
 
-        <form className="booking-form" onSubmit={submit}>
-          <p className="eyebrow">THÔNG TIN ĐẶT THUÊ</p>
-          <h2>Thông tin người thuê</h2>
+        <hr />
 
-          <label>Họ và tên
-            <input required value={form.customer_name}
-              onChange={e => set("customer_name", e.target.value)}
-              placeholder="Nhập họ và tên" />
-          </label>
+        <h2>3. Hình thức thuê</h2>
 
-          <div className="two">
-            <label>Số điện thoại
-              <input required value={form.phone}
-                onChange={e => set("phone", e.target.value)}
-                placeholder="Số điện thoại" />
-            </label>
-            <label>MSSV
-              <input required value={form.student_id}
-                onChange={e => set("student_id", e.target.value)}
-                placeholder="Mã số sinh viên" />
-            </label>
-          </div>
+        <div style={fieldStyle}>
+          <label>Hình thức</label>
+          <select
+            style={inputStyle}
+            value={form.rental_type}
+            onChange={(e) => update("rental_type", e.target.value)}
+          >
+            <option value="class">Thuê theo ca học</option>
+            <option value="outside">Thuê ngoài giờ học (từ 17:00)</option>
+          </select>
+        </div>
 
-          <label>Hình thức thuê
-            <select value={form.rental_type}
-              onChange={e => set("rental_type", e.target.value)}>
-              <option value="class">Thuê theo ca học</option>
-              <option value="outside">Thuê ngoài giờ (từ 17:00)</option>
-            </select>
-          </label>
+        <div style={fieldStyle}>
+          <label>Ngày bắt đầu</label>
+          <input
+            style={inputStyle}
+            type="date"
+            min={today()}
+            required
+            value={form.date}
+            onChange={(e) => update("date", e.target.value)}
+          />
+        </div>
 
-          <label>Ngày thuê
-            <input type="date" min={today} required
-              value={form.date}
-              onChange={e => set("date", e.target.value)} />
-          </label>
-
-          {form.rental_type === "class" ? <>
-            <label>Khung giờ
-              <select value={form.class_slot}
-                onChange={e => set("class_slot", e.target.value)}>
-                {slots.map(s => <option key={s}>{s}</option>)}
+        {form.rental_type === "class" && (
+          <>
+            <div style={fieldStyle}>
+              <label>Khung giờ học</label>
+              <select
+                style={inputStyle}
+                value={form.class_slot}
+                onChange={(e) => update("class_slot", e.target.value)}
+              >
+                {slots.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
               </select>
-            </label>
-
-            <label>Gói thuê
-              <select value={form.rental_plan}
-                onChange={e => set("rental_plan", e.target.value)}>
-                <option value="single">Một ca – 15.000đ</option>
-                <option value="term">Trọn kỳ 6 ca – 60.000đ</option>
-              </select>
-            </label>
-
-            {form.rental_plan === "term" &&
-              <label>Cách thanh toán
-                <select value={form.payment_plan}
-                  onChange={e => set("payment_plan", e.target.value)}>
-                  <option value="upfront">Thanh toán đủ 60.000đ</option>
-                  <option value="per_class">Thanh toán từng ca</option>
-                  <option value="half">Chia 50/50 – cọc 30.000đ</option>
-                </select>
-              </label>}
-          </> : <>
-            <div className="two">
-              <label>Giờ bắt đầu
-                <input type="time" min="17:00" required
-                  value={form.start_time}
-                  onChange={e => set("start_time", e.target.value)} />
-              </label>
-              <label>Giờ kết thúc
-                <input type="time" required
-                  value={form.end_time}
-                  onChange={e => set("end_time", e.target.value)} />
-              </label>
             </div>
-            <p className="hint">Giá thuê ngoài giờ sẽ được quản trị viên xác nhận.</p>
-          </>}
 
-          <div className="price">
-            <div><span>Tiền thuê</span><b>{fee ? money(fee) : "Chờ xác nhận"}</b></div>
-            <div><span>Tiền cọc</span><b>{deposit ? money(deposit) : "Chờ xác nhận"}</b></div>
-          </div>
+            <div style={fieldStyle}>
+              <label>Gói thuê</label>
+              <select
+                style={inputStyle}
+                value={form.rental_plan}
+                onChange={(e) => {
+                  update("rental_plan", e.target.value);
+                  update("session_count", "");
+                }}
+              >
+                <option value="single">Thuê 1 buổi</option>
+                <option value="term">Thuê theo 1 kỳ</option>
+              </select>
+            </div>
 
-          {message && <p className="error">{message}</p>}
-          {success && <div className="success">
-            <h3>Đã gửi yêu cầu đặt thuê!</h3>
-            <p>Mã yêu cầu: {success}</p>
-            <p>Đơn đang chờ xác nhận. Vui lòng liên hệ Zalo để được hướng dẫn đặt cọc.</p>
-            <a href="https://zalo.me/0379776878" target="_blank">Liên hệ Zalo</a>
-          </div>}
+            {form.rental_plan === "term" && (
+              <>
+                <div style={fieldStyle}>
+                  <label>Chọn gói thuê theo kỳ</label>
+                  <select
+                    style={inputStyle}
+                    value={form.session_count}
+                    required
+                    onChange={(e) => update("session_count", e.target.value)}
+                  >
+                    <option value="">-- Chọn gói --</option>
+                    <option value="4">Theo 1 kỳ (còn 4 buổi)</option>
+                    <option value="5">Theo 1 kỳ (còn 5 buổi)</option>
+                    <option value="6">Theo 1 kỳ (6 buổi)</option>
+                  </select>
+                </div>
 
-          <button className="submit" disabled={busy}>
-            {busy ? "ĐANG GỬI..." : "GỬI YÊU CẦU ĐẶT THUÊ"}
-          </button>
-          <p className="hint">Đơn chỉ được xác nhận sau khi quản trị viên kiểm tra lịch và tiền cọc.</p>
-        </form>
-      </main>
+                {form.session_count !== "" && (
+                  <div style={{
+                    padding: 15,
+                    background: "#f2f8f3",
+                    borderRadius: 10,
+                    marginBottom: 18,
+                  }}>
+                    <p>Giá thuê: <strong>{money(termFee)}</strong></p>
+                    <p>Tiền cọc: <strong>30.000đ</strong></p>
+                  </div>
+                )}
 
-      <footer>
-        <b>THUÊ VỢT</b>
-        <p>Pickleball & Cầu lông</p>
-        <a href="https://zalo.me/0379776878">Zalo: 0379776878</a>
-      </footer>
-    </div>
+                <div style={fieldStyle}>
+                  <label>Kiểu thanh toán</label>
+                  <select
+                    style={inputStyle}
+                    value={form.payment_plan}
+                    onChange={(e) => update("payment_plan", e.target.value)}
+                  >
+                    <option value="upfront">Thanh toán toàn bộ</option>
+                    <option value="per_class">Thanh toán từng buổi</option>
+                    <option value="half">Thanh toán 50/50</option>
+                  </select>
+                </div>
+
+                {form.session_count !== "" && (
+                  <p>
+                    Số tiền cần thanh toán ban đầu:{" "}
+                    <strong>{money(calculatePayment())}</strong>
+                  </p>
+                )}
+              </>
+            )}
+
+            {form.rental_plan === "single" && (
+              <div style={{
+                padding: 15,
+                background: "#f2f8f3",
+                borderRadius: 10,
+              }}>
+                <p>Giá thuê: <strong>15.000đ</strong></p>
+                <p>Tiền cọc: <strong>15.000đ</strong></p>
+                <p>Tổng cần thanh toán: <strong>30.000đ</strong></p>
+              </div>
+            )}
+          </>
+        )}
+
+        {form.rental_type === "outside" && (
+          <>
+            <div style={fieldStyle}>
+              <label>Giờ bắt đầu</label>
+              <input
+                style={inputStyle}
+                type="time"
+                min="17:00"
+                value={form.start_time}
+                onChange={(e) => update("start_time", e.target.value)}
+              />
+            </div>
+            <div style={fieldStyle}>
+              <label>Giờ kết thúc</label>
+              <input
+                style={inputStyle}
+                type="time"
+                value={form.end_time}
+                onChange={(e) => update("end_time", e.target.value)}
+              />
+            </div>
+            <p>
+              Giá thuê và tiền cọc ngoài giờ sẽ được quản trị viên xác nhận.
+            </p>
+          </>
+        )}
+
+        {error && (
+          <p style={{
+            color: "#c62828",
+            background: "#fff0f0",
+            padding: 12,
+            borderRadius: 8,
+          }}>
+            {error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={sending}
+          style={{
+            width: "100%",
+            padding: 16,
+            background: "#168345",
+            color: "white",
+            border: 0,
+            borderRadius: 10,
+            fontSize: 17,
+            fontWeight: "bold",
+            cursor: "pointer",
+            marginTop: 15,
+          }}
+        >
+          {sending ? "Đang xử lý..." : "Xác nhận đặt vợt"}
+        </button>
+      </form>
+    </main>
   );
 }
