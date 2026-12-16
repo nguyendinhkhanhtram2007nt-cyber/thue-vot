@@ -23,6 +23,16 @@ const termPrices = {
 const momoQR =
   "https://ojuxbbtmvvkpeayltpkb.supabase.co/storage/v1/object/public/racket-images/momo-qr.png";
 
+const CUSTOMER_ORDERS_KEY = "thue_vot_customer_orders";
+
+function readSavedOrders() {
+  try {
+    return JSON.parse(localStorage.getItem(CUSTOMER_ORDERS_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [rackets, setRackets] = useState([]);
   const [sport, setSport] = useState("pickleball");
@@ -44,8 +54,25 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginMessage, setLoginMessage] = useState("");
   const [adminBusy, setAdminBusy] = useState(false);
+
   const [pendingOrders, setPendingOrders] = useState([]);
+  const [makeupRequests, setMakeupRequests] = useState([]);
+  const [stopRequests, setStopRequests] = useState([]);
   const [adminMessage, setAdminMessage] = useState("");
+
+  // Lịch của khách
+  const [savedOrders, setSavedOrders] = useState([]);
+  const [selectedOrder, setSelectedOrder] = useState(null);
+  const [mySchedule, setMySchedule] = useState([]);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [scheduleMessage, setScheduleMessage] = useState("");
+
+  const [makeupBookingId, setMakeupBookingId] = useState("");
+  const [makeupDate, setMakeupDate] = useState("");
+  const [makeupSlot, setMakeupSlot] = useState(slots[0]);
+
+  const isAdmin =
+    session?.user?.app_metadata?.role === "admin";
 
   const [form, setForm] = useState({
     customer_name: "",
@@ -59,9 +86,6 @@ export default function App() {
     start_time: "17:00",
     end_time: "19:00"
   });
-
-  const isAdmin =
-    session?.user?.app_metadata?.role === "admin";
 
   // Theo dõi đăng nhập Supabase
   useEffect(() => {
@@ -83,6 +107,16 @@ export default function App() {
       mounted = false;
       subscription.unsubscribe();
     };
+  }, []);
+
+  // Khôi phục danh sách đơn đã lưu trên trình duyệt khách
+  useEffect(() => {
+    const orders = readSavedOrders();
+    setSavedOrders(orders);
+
+    if (orders.length > 0) {
+      setSelectedOrder(orders[0]);
+    }
   }, []);
 
   // Tải danh sách vợt
@@ -186,6 +220,23 @@ export default function App() {
         : termPrices[Number(form.session_count)] || 0;
 
   const totalFee = feePerRacket * racketCount;
+
+  // Lưu quyền truy cập lịch thuê trên thiết bị khách
+  function saveCustomerOrder(order) {
+    const current = readSavedOrders();
+    const updated = [
+      order,
+      ...current.filter((item) => item.id !== order.id)
+    ];
+
+    localStorage.setItem(
+      CUSTOMER_ORDERS_KEY,
+      JSON.stringify(updated)
+    );
+
+    setSavedOrders(updated);
+    setSelectedOrder(order);
+  }
 
   // Tạo đơn thuê
   async function submit(e) {
@@ -322,12 +373,16 @@ export default function App() {
         );
       }
 
-      setPaymentOrder({
+      const newOrder = {
         id: result.order_id,
         token: result.payment_token,
-        amount: totalFee
-      });
+        amount: totalFee,
+        customerName: form.customer_name.trim()
+      };
 
+      saveCustomerOrder(newOrder);
+
+      setPaymentOrder(newOrder);
       setPaymentSubmitted(false);
 
       setForm((previous) => ({
@@ -383,6 +438,129 @@ export default function App() {
     }
   }
 
+  // Tải thời khóa biểu của khách
+  async function loadMySchedule(order = selectedOrder) {
+    if (!order) {
+      setScheduleMessage("Bạn chưa có đơn thuê được lưu trên thiết bị này.");
+      return;
+    }
+
+    setScheduleLoading(true);
+    setScheduleMessage("");
+
+    try {
+      const { data, error } = await supabase.rpc(
+        "customer_get_my_schedule",
+        {
+          p_order_id: order.id,
+          p_payment_token: order.token
+        }
+      );
+
+      if (error) throw error;
+
+      setMySchedule(data || []);
+      setSelectedOrder(order);
+    } catch (error) {
+      setScheduleMessage(
+        error.message || "Không tải được thời khóa biểu."
+      );
+    } finally {
+      setScheduleLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (view === "schedule" && selectedOrder) {
+      loadMySchedule(selectedOrder);
+    }
+  }, [view, selectedOrder?.id]);
+
+  // Khách gửi yêu cầu học bù
+  async function requestMakeup(e) {
+    e.preventDefault();
+
+    if (!selectedOrder || !makeupBookingId) {
+      setScheduleMessage("Vui lòng chọn buổi muốn học bù.");
+      return;
+    }
+
+    if (!makeupDate || makeupDate < today) {
+      setScheduleMessage("Vui lòng chọn ngày học bù hợp lệ.");
+      return;
+    }
+
+    setBusy(true);
+    setScheduleMessage("");
+
+    try {
+      const { error } = await supabase.rpc(
+        "customer_request_makeup",
+        {
+          p_order_id: selectedOrder.id,
+          p_payment_token: selectedOrder.token,
+          p_booking_id: makeupBookingId,
+          p_requested_date: makeupDate,
+          p_requested_class_slot: makeupSlot
+        }
+      );
+
+      if (error) throw error;
+
+      setScheduleMessage(
+        "Đã gửi yêu cầu học bù. Vui lòng chờ chủ vợt xác nhận."
+      );
+
+      setMakeupBookingId("");
+      setMakeupDate("");
+
+      await loadMySchedule(selectedOrder);
+    } catch (error) {
+      setScheduleMessage(
+        error.message || "Không gửi được yêu cầu học bù."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Khách yêu cầu hủy thuê
+  async function requestStopRental() {
+    if (!selectedOrder) return;
+
+    const accepted = window.confirm(
+      "Bạn có chắc chắn muốn gửi yêu cầu hủy thuê? Yêu cầu sẽ chờ chủ vợt xác nhận."
+    );
+
+    if (!accepted) return;
+
+    setBusy(true);
+    setScheduleMessage("");
+
+    try {
+      const { error } = await supabase.rpc(
+        "customer_request_stop_rental",
+        {
+          p_order_id: selectedOrder.id,
+          p_payment_token: selectedOrder.token,
+          p_reason: "Khách yêu cầu ngừng thuê."
+        }
+      );
+
+      if (error) throw error;
+
+      setScheduleMessage(
+        "Đã gửi yêu cầu hủy thuê. Chủ vợt sẽ xem xét và xác nhận."
+      );
+    } catch (error) {
+      setScheduleMessage(
+        error.message || "Không gửi được yêu cầu hủy thuê."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // Đăng nhập quản trị
   async function adminLogin(e) {
     e.preventDefault();
@@ -410,22 +588,38 @@ export default function App() {
     }
   }
 
-  // Tải đơn chờ thanh toán
-  async function loadPendingOrders() {
+  // Tải dữ liệu trang quản trị
+  async function loadAdminData() {
     setAdminBusy(true);
     setAdminMessage("");
 
     try {
-      const { data, error } = await supabase.rpc(
-        "admin_get_pending_payments"
-      );
+      const results = await Promise.all([
+        supabase.rpc("admin_get_pending_payments"),
+        supabase.rpc("admin_get_makeup_requests"),
+        supabase.rpc("admin_get_stop_rental_requests")
+      ]);
 
-      if (error) throw error;
+      const labels = [
+        "Danh sách thanh toán",
+        "Yêu cầu học bù",
+        "Yêu cầu hủy thuê"
+      ];
 
-      setPendingOrders(data || []);
+      for (let i = 0; i < results.length; i++) {
+        if (results[i].error) {
+          throw new Error(
+            labels[i] + ": " + results[i].error.message
+          );
+        }
+      }
+
+      setPendingOrders(results[0].data || []);
+      setMakeupRequests(results[1].data || []);
+      setStopRequests(results[2].data || []);
     } catch (error) {
       setAdminMessage(
-        error.message || "Không tải được danh sách đơn."
+        error.message || "Không tải được dữ liệu quản trị."
       );
     } finally {
       setAdminBusy(false);
@@ -434,11 +628,11 @@ export default function App() {
 
   useEffect(() => {
     if (view === "admin" && isAdmin) {
-      loadPendingOrders();
+      loadAdminData();
     }
   }, [view, isAdmin]);
 
-  // Chủ vợt xác nhận đã nhận tiền
+  // Chủ xác nhận đã nhận tiền
   async function adminConfirm(orderId) {
     const accepted = window.confirm(
       "Bạn đã kiểm tra và chắc chắn đã nhận đủ tiền cho đơn này?"
@@ -460,7 +654,7 @@ export default function App() {
       if (error) throw error;
 
       setAdminMessage("Đã xác nhận thanh toán thành công.");
-      await loadPendingOrders();
+      await loadAdminData();
     } catch (error) {
       setAdminMessage(
         error.message || "Không thể xác nhận thanh toán."
@@ -470,10 +664,85 @@ export default function App() {
     }
   }
 
+  // Chủ duyệt hoặc từ chối học bù
+  async function adminDecideMakeup(requestId, approve) {
+    const accepted = window.confirm(
+      approve
+        ? "Bạn muốn chấp nhận lịch học bù này?"
+        : "Bạn muốn từ chối yêu cầu học bù này?"
+    );
+
+    if (!accepted) return;
+
+    setAdminBusy(true);
+    setAdminMessage("");
+
+    try {
+      const { error } = await supabase.rpc(
+        "admin_decide_makeup_request",
+        {
+          p_request_id: requestId,
+          p_approve: approve
+        }
+      );
+
+      if (error) throw error;
+
+      setAdminMessage(
+        approve ? "Đã duyệt lịch học bù." : "Đã từ chối yêu cầu học bù."
+      );
+
+      await loadAdminData();
+    } catch (error) {
+      setAdminMessage(error.message || "Không xử lý được yêu cầu.");
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  // Chủ duyệt hoặc từ chối hủy thuê
+  async function adminDecideStop(requestId, approve) {
+    const accepted = window.confirm(
+      approve
+        ? "Bạn xác nhận khách được ngừng thuê? Các buổi chưa diễn ra sẽ bị hủy."
+        : "Bạn muốn từ chối yêu cầu ngừng thuê này?"
+    );
+
+    if (!accepted) return;
+
+    setAdminBusy(true);
+    setAdminMessage("");
+
+    try {
+      const { error } = await supabase.rpc(
+        "admin_decide_stop_rental",
+        {
+          p_request_id: requestId,
+          p_approve: approve,
+          p_note: null
+        }
+      );
+
+      if (error) throw error;
+
+      setAdminMessage(
+        approve ? "Đã xác nhận ngừng thuê." : "Đã từ chối yêu cầu ngừng thuê."
+      );
+
+      await loadAdminData();
+    } catch (error) {
+      setAdminMessage(error.message || "Không xử lý được yêu cầu.");
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
   async function logout() {
     await supabase.auth.signOut();
     setView("booking");
     setPendingOrders([]);
+    setMakeupRequests([]);
+    setStopRequests([]);
   }
 
   if (!configReady) {
@@ -508,6 +777,13 @@ export default function App() {
             onClick={() => setView("booking")}
           >
             Đặt thuê
+          </a>
+
+          <a
+            href="#schedule"
+            onClick={() => setView("schedule")}
+          >
+            Thời khóa biểu
           </a>
 
           <a
@@ -583,6 +859,196 @@ export default function App() {
         </main>
       )}
 
+      {view === "schedule" && (
+        <main className="content" id="schedule">
+          <section className="booking-form">
+            <p className="eyebrow">MY SCHEDULE</p>
+            <h2>Thời khóa biểu của tôi</h2>
+
+            {savedOrders.length === 0 ? (
+              <>
+                <p className="hint">
+                  Thiết bị này chưa lưu đơn thuê nào. Hãy đặt thuê trên thiết bị
+                  này để xem thời khóa biểu.
+                </p>
+                <button
+                  className="submit"
+                  onClick={() => setView("booking")}
+                >
+                  ĐẶT THUÊ VỢT
+                </button>
+              </>
+            ) : (
+              <>
+                {savedOrders.length > 1 && (
+                  <label>
+                    Chọn đơn thuê
+                    <select
+                      value={selectedOrder?.id || ""}
+                      onChange={(e) => {
+                        const order = savedOrders.find(
+                          (item) => item.id === e.target.value
+                        );
+                        setSelectedOrder(order || null);
+                      }}
+                    >
+                      {savedOrders.map((order) => (
+                        <option key={order.id} value={order.id}>
+                          {order.customerName || "Đơn thuê"} - {order.id.slice(0, 8)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {selectedOrder && (
+                  <>
+                    <p className="hint">
+                      Khách thuê: <b>{selectedOrder.customerName}</b>
+                    </p>
+
+                    <p className="hint">
+                      Mã đơn: <b>{selectedOrder.id}</b>
+                    </p>
+
+                    <button
+                      type="button"
+                      className="main-button"
+                      onClick={() => loadMySchedule(selectedOrder)}
+                      disabled={scheduleLoading}
+                    >
+                      {scheduleLoading ? "ĐANG TẢI..." : "LÀM MỚI THỜI KHÓA BIỂU"}
+                    </button>
+
+                    {scheduleMessage && (
+                      <p className="hint">{scheduleMessage}</p>
+                    )}
+
+                    <h3>Các buổi thuê</h3>
+
+                    {scheduleLoading ? (
+                      <p>Đang tải lịch...</p>
+                    ) : mySchedule.length === 0 ? (
+                      <p>Đơn này chưa có lịch học theo ca.</p>
+                    ) : (
+                      <div className="admin-orders">
+                        {mySchedule.map((item) => (
+                          <div
+                            className="success"
+                            key={item.booking_id}
+                            style={{ marginBottom: 12 }}
+                          >
+                            <p>
+                              <b>
+                                {new Date(
+                                  item.class_date + "T00:00:00"
+                                ).toLocaleDateString("vi-VN")}
+                              </b>
+                            </p>
+
+                            <p>Khung giờ: <b>{item.class_slot || "Chưa có"}</b></p>
+
+                            <p>
+                              Trạng thái:{" "}
+                              <b>
+                                {item.booking_status === "cancelled"
+                                  ? "Đã hủy"
+                                  : item.booking_status === "completed"
+                                    ? "Đã hoàn thành"
+                                    : item.is_makeup
+                                      ? "Buổi học bù"
+                                      : "Đã xếp lịch"}
+                              </b>
+                            </p>
+
+                            {item.booking_status !== "cancelled" &&
+                              item.booking_status !== "completed" && (
+                                <button
+                                  type="button"
+                                  className="main-button"
+                                  onClick={() => {
+                                    setMakeupBookingId(item.booking_id);
+                                    setMakeupDate("");
+                                  }}
+                                >
+                                  CHỌN BUỔI NÀY ĐỂ XIN HỌC BÙ
+                                </button>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="policy" style={{ marginTop: 24 }}>
+                      <h3>Đăng ký học bù</h3>
+                      <p>
+                        Chọn buổi muốn nghỉ ở phía trên, sau đó chọn ngày và
+                        khung giờ muốn học bù. Yêu cầu cần được chủ vợt duyệt.
+                      </p>
+
+                      {makeupBookingId && (
+                        <form onSubmit={requestMakeup}>
+                          <label>
+                            Ngày muốn học bù
+                            <input
+                              type="date"
+                              min={today}
+                              required
+                              value={makeupDate}
+                              onChange={(e) => setMakeupDate(e.target.value)}
+                            />
+                          </label>
+
+                          <label>
+                            Khung giờ muốn học bù
+                            <select
+                              value={makeupSlot}
+                              onChange={(e) => setMakeupSlot(e.target.value)}
+                            >
+                              {slots.map((slot) => (
+                                <option key={slot} value={slot}>
+                                  {slot}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <button
+                            className="submit"
+                            type="submit"
+                            disabled={busy}
+                          >
+                            {busy ? "ĐANG GỬI..." : "GỬI YÊU CẦU HỌC BÙ"}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+
+                    <div className="policy" style={{ marginTop: 20 }}>
+                      <h3>Ngừng thuê</h3>
+                      <p>
+                        Nếu bạn không muốn thuê tiếp, hãy gửi yêu cầu cho chủ
+                        vợt. Các buổi còn lại chỉ được hủy sau khi chủ xác nhận.
+                      </p>
+
+                      <button
+                        type="button"
+                        className="submit"
+                        style={{ background: "#a83232" }}
+                        disabled={busy}
+                        onClick={requestStopRental}
+                      >
+                        {busy ? "ĐANG GỬI..." : "HỦY THUÊ"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+          </section>
+        </main>
+      )}
+
       {view === "admin" && (
         <main className="content" id="admin">
           {!isAdmin ? (
@@ -600,63 +1066,41 @@ export default function App() {
           ) : (
             <section className="booking-form">
               <p className="eyebrow">ADMINISTRATION</p>
-              <h2>Quản lý thanh toán</h2>
-
-              <p className="hint">
-                Các đơn dưới đây là những đơn khách đã nhấn
-                “Tôi đã chuyển khoản”. Hãy kiểm tra giao dịch
-                MoMo trước khi xác nhận.
-              </p>
+              <h2>Quản lý thuê vợt</h2>
 
               <button
                 type="button"
                 className="main-button"
-                onClick={loadPendingOrders}
+                onClick={loadAdminData}
                 disabled={adminBusy}
               >
-                {adminBusy ? "ĐANG TẢI..." : "LÀM MỚI DANH SÁCH"}
+                {adminBusy ? "ĐANG TẢI..." : "LÀM MỚI TẤT CẢ"}
               </button>
 
               {adminMessage && (
                 <p className="hint">{adminMessage}</p>
               )}
 
-              {pendingOrders.length === 0 ? (
-                <p>Hiện không có đơn chờ xác nhận thanh toán.</p>
-              ) : (
-                <div className="admin-orders">
-                  {pendingOrders.map((order) => (
+              <div className="policy" style={{ marginTop: 20 }}>
+                <h3>1. Đơn chờ xác nhận thanh toán</h3>
+                <p className="hint">
+                  Kiểm tra giao dịch MoMo trước khi xác nhận đã nhận tiền.
+                </p>
+
+                {pendingOrders.length === 0 ? (
+                  <p>Không có đơn chờ thanh toán.</p>
+                ) : (
+                  pendingOrders.map((order) => (
                     <div
                       className="success"
                       key={order.order_id}
-                      style={{ marginBottom: 16 }}
+                      style={{ marginBottom: 12 }}
                     >
-                      <h3>Đơn chờ xác nhận</h3>
-
-                      <p>
-                        Mã đơn: <b>{order.order_id}</b>
-                      </p>
-
-                      <p>
-                        Khách hàng: <b>{order.customer_name}</b>
-                      </p>
-
-                      <p>
-                        Điện thoại: <b>{order.phone}</b>
-                      </p>
-
-                      <p>
-                        MSSV: <b>{order.student_id}</b>
-                      </p>
-
-                      <p>
-                        Tổng tiền:{" "}
-                        <b>{money(order.total_amount)}</b>
-                      </p>
-
-                      <p>
-                        Trạng thái: <b>Chờ chủ xác nhận</b>
-                      </p>
+                      <p>Mã đơn: <b>{order.order_id}</b></p>
+                      <p>Khách hàng: <b>{order.customer_name}</b></p>
+                      <p>Điện thoại: <b>{order.phone}</b></p>
+                      <p>MSSV: <b>{order.student_id}</b></p>
+                      <p>Tổng tiền: <b>{money(order.total_amount)}</b></p>
 
                       <button
                         type="button"
@@ -667,9 +1111,118 @@ export default function App() {
                         XÁC NHẬN ĐÃ NHẬN TIỀN
                       </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                  ))
+                )}
+              </div>
+
+              <div className="policy" style={{ marginTop: 20 }}>
+                <h3>2. Yêu cầu đăng ký học bù</h3>
+
+                {makeupRequests.length === 0 ? (
+                  <p>Chưa có yêu cầu học bù.</p>
+                ) : (
+                  makeupRequests.map((item) => (
+                    <div
+                      className="success"
+                      key={item.request_id}
+                      style={{ marginBottom: 12 }}
+                    >
+                      <p>Khách hàng: <b>{item.customer_name}</b></p>
+                      <p>Điện thoại: <b>{item.phone}</b></p>
+                      <p>
+                        Buổi ban đầu:{" "}
+                        <b>
+                          {item.original_date} - {item.original_slot}
+                        </b>
+                      </p>
+                      <p>
+                        Muốn học bù:{" "}
+                        <b>
+                          {item.requested_date} - {item.requested_slot}
+                        </b>
+                      </p>
+                      <p>
+                        Trạng thái: <b>{item.request_status}</b>
+                      </p>
+
+                      {item.request_status === "pending" && (
+                        <div className="two">
+                          <button
+                            type="button"
+                            className="submit"
+                            disabled={adminBusy}
+                            onClick={() =>
+                              adminDecideMakeup(item.request_id, true)
+                            }
+                          >
+                            DUYỆT
+                          </button>
+
+                          <button
+                            type="button"
+                            className="main-button"
+                            disabled={adminBusy}
+                            onClick={() =>
+                              adminDecideMakeup(item.request_id, false)
+                            }
+                          >
+                            TỪ CHỐI
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="policy" style={{ marginTop: 20 }}>
+                <h3>3. Yêu cầu hủy thuê</h3>
+
+                {stopRequests.length === 0 ? (
+                  <p>Chưa có yêu cầu hủy thuê.</p>
+                ) : (
+                  stopRequests.map((item) => (
+                    <div
+                      className="success"
+                      key={item.request_id}
+                      style={{ marginBottom: 12 }}
+                    >
+                      <p>Khách hàng: <b>{item.customer_name}</b></p>
+                      <p>Điện thoại: <b>{item.phone}</b></p>
+                      <p>MSSV: <b>{item.student_id}</b></p>
+                      <p>Lý do: <b>{item.reason || "Khách muốn ngừng thuê"}</b></p>
+                      <p>Tổng tiền đơn: <b>{money(item.total_amount)}</b></p>
+                      <p>Trạng thái: <b>{item.request_status}</b></p>
+
+                      {item.request_status === "pending" && (
+                        <div className="two">
+                          <button
+                            type="button"
+                            className="submit"
+                            disabled={adminBusy}
+                            onClick={() =>
+                              adminDecideStop(item.request_id, true)
+                            }
+                          >
+                            CHẤP NHẬN HỦY
+                          </button>
+
+                          <button
+                            type="button"
+                            className="main-button"
+                            disabled={adminBusy}
+                            onClick={() =>
+                              adminDecideStop(item.request_id, false)
+                            }
+                          >
+                            TỪ CHỐI
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
 
               <button
                 type="button"
@@ -795,9 +1348,7 @@ export default function App() {
                     : "Đơn thuê đã được tạo"}
                 </h2>
 
-                <p>
-                  Mã đơn đặt chung:
-                </p>
+                <p>Mã đơn đặt chung:</p>
                 <p><b>{paymentOrder.id}</b></p>
 
                 {paymentSubmitted ? (
@@ -805,8 +1356,7 @@ export default function App() {
                     <h3>Trạng thái: Chờ chủ xác nhận</h3>
                     <p>
                       Bạn đã gửi thông báo chuyển khoản.
-                      Chủ vợt sẽ kiểm tra giao dịch trước khi
-                      xác nhận đơn.
+                      Chủ vợt sẽ kiểm tra giao dịch trước khi xác nhận đơn.
                     </p>
                   </>
                 ) : (
@@ -835,9 +1385,8 @@ export default function App() {
                     </p>
 
                     <p className="hint">
-                      Vui lòng chuyển đúng số tiền và ghi đúng
-                      nội dung chuyển khoản. Sau khi chuyển tiền,
-                      nhấn nút bên dưới.
+                      Vui lòng chuyển đúng số tiền và ghi đúng nội dung
+                      chuyển khoản. Sau khi chuyển tiền, nhấn nút bên dưới.
                     </p>
 
                     <button
@@ -846,9 +1395,7 @@ export default function App() {
                       disabled={busy}
                       onClick={confirmTransfer}
                     >
-                      {busy
-                        ? "ĐANG GỬI..."
-                        : "TÔI ĐÃ CHUYỂN KHOẢN"}
+                      {busy ? "ĐANG GỬI..." : "TÔI ĐÃ CHUYỂN KHOẢN"}
                     </button>
                   </>
                 )}
@@ -858,9 +1405,9 @@ export default function App() {
 
                   <p>
                     Nhận vợt ở bàn bác bảo vệ cổng 17.
-                    Nếu có thay đổi thời gian học, hay hôm nào
-                    không học thì chọn ngày học bù hoặc không
-                    trong web trước 1h sáng trước ngày học diễn ra.
+                    Nếu có thay đổi thời gian học, hay hôm nào không học
+                    thì chọn ngày học bù hoặc không trong web trước 1h sáng
+                    trước ngày học diễn ra.
                   </p>
 
                   <p>
@@ -875,8 +1422,21 @@ export default function App() {
                   </p>
                 </div>
 
+                <button
+                  type="button"
+                  className="submit"
+                  onClick={() => {
+                    setPaymentOrder(null);
+                    setPaymentSubmitted(false);
+                    setView("schedule");
+                  }}
+                >
+                  XEM THỜI KHÓA BIỂU CỦA TÔI
+                </button>
+
                 <p className="hint">
-                  Hãy lưu lại mã đơn để tiện đối chiếu khi cần hỗ trợ.
+                  Lịch thuê đã được lưu trên thiết bị này. Bạn có thể mở mục
+                  Thời khóa biểu ở thanh menu để xem lại.
                 </p>
               </div>
             ) : (
@@ -1059,18 +1619,16 @@ export default function App() {
                   <h3>Chính sách thuê và hoàn tiền</h3>
 
                   <p>
-                    <b>1.</b> Nếu người thuê tự ý nghỉ buổi học vì lý do
-                    cá nhân, không phải do nhà trường hoặc giảng viên
-                    hủy buổi học, tiền thuê của buổi đó sẽ không được
-                    hoàn lại.
+                    <b>1.</b> Nếu người thuê tự ý nghỉ buổi học vì lý do cá
+                    nhân, không phải do nhà trường hoặc giảng viên hủy buổi
+                    học, tiền thuê của buổi đó sẽ không được hoàn lại.
                   </p>
 
                   <p>
                     <b>2.</b> Các trường hợp được xem xét hoàn tiền gồm:
-                    nhà trường hoặc giảng viên hủy buổi học; chủ vợt có
-                    lỗi khiến người thuê không nhận được vợt; người thuê
-                    muốn dừng thuê giữa kỳ và thông báo trước ngày diễn
-                    ra buổi học.
+                    nhà trường hoặc giảng viên hủy buổi học; chủ vợt có lỗi
+                    khiến người thuê không nhận được vợt; người thuê muốn
+                    dừng thuê giữa kỳ và thông báo trước ngày diễn ra buổi học.
                   </p>
 
                   <p>
@@ -1109,8 +1667,8 @@ export default function App() {
                 </button>
 
                 <p className="hint">
-                  Đơn sẽ ở trạng thái chờ thanh toán cho đến khi
-                  chủ vợt kiểm tra và xác nhận giao dịch.
+                  Đơn sẽ ở trạng thái chờ thanh toán cho đến khi chủ vợt
+                  kiểm tra và xác nhận giao dịch.
                 </p>
               </form>
             )}
